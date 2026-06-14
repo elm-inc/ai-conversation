@@ -1,0 +1,90 @@
+# AivisSpeech 議論デュオ — Railway デプロイ (ADR-0004)
+
+技術者「澪」× 倫理学者「灯」が、与えられたテーマについて **AivisSpeech の声でリアルタイムに議論**し、
+聴衆が Daily ルームに listen で join して聴ける構成。決定の理由は
+[ADR-0004](../../../docs/adr/0004-aivis-engine-colocation-railway.md)。
+
+## なぜこの構成か (要約)
+
+- **Pipecat Cloud ではエンジンを同居できない**(ARM64 のみ・CPU のみ・単一プロセス、AivisSpeech は x86_64)。
+- 設計 §11 は「worker とエンジンを同一リージョンに同居・WAN ゼロ」。→ **Railway に同居**させる。
+- 単一コンテナ多重プロセスは脆い(レッドチーム指摘)。→ **同一プロジェクトの 2 サービス**(private network、`*.railway.internal`、リージョン内 ~ms)で実現する。
+
+```
+聴衆 ⇄ Daily ルーム ⇄ [worker: Pipecat run_live_duo (澪/灯)]
+                              │  AIVIS_URL = http://aivis-engine.railway.internal:10101
+                              ▼
+                       [aivis-engine: 公式イメージ + volume(モデル)]
+```
+
+## 前提
+
+- `railway` CLI ログイン済み / Railway プロジェクト作成権限
+- secret: `ANTHROPIC_API_KEY` `DEEPGRAM_API_KEY` `DAILY_API_KEY` `ELEVENLABS_API_KEY`(フォールバック)
+- **プランは RAM ≥4GB / ≥2 vCPU 推奨**(engine 1.5GB + モデル + 2 体ぶん STT/LLM/TTS、レッドチーム指摘)。Railway は GPU 無し → CPU TTFA 285–545ms(聴く用途では許容)。
+
+## サービス 1: AivisSpeech Engine (公式イメージ・無改造)
+
+```bash
+railway add --service aivis-engine --image ghcr.io/aivis-project/aivisspeech-engine:cpu-latest
+# モデルキャッシュを永続化 (初回 DL 数分を本番起動から外す)
+railway volume add --service aivis-engine --mount-path /home/user/.local/share/AivisSpeech-Engine
+# 0.0.0.0:10101 で listen (コンテナ外=同プロジェクトからのみ到達。外部公開しない)
+railway variables --service aivis-engine --set "PORT=10101"
+```
+
+> エンジンは private network 限定で公開しない(設計 §12)。`*.railway.internal` でのみ到達させる。
+
+## サービス 2: 議論 worker (このディレクトリ)
+
+```bash
+# build context = リポジトリルート (src/aiconv 同梱のため)
+railway add --service debate-worker
+railway up --service debate-worker \
+  --dockerfile apps/voice-agent/deploy/Dockerfile      # ルートで実行
+# env: debate.env.example の中身を投入 (シークレットは別途 secret で)
+railway variables --service debate-worker --set "TTS_ENGINE=aivis" \
+  --set "AIVIS_URL=http://aivis-engine.railway.internal:10101" \
+  --set "LIVE=1" --set "LIVE_MAX_S=300" ...   # 詳細は debate.env.example
+```
+
+`debate.env.example` の全 env を投入する(`PERSONA_PROMPT` / `DUO_PERSONA_B` / `DUO_THEME` /
+`AIVIS_SPEAKER_AI` / `AIVIS_SPEAKER_YUU` / `ELEVENLABS_VOICE_ID`(必須)/ `DUO_VOICE_B` ほか)。
+
+## 議論を開始する
+
+worker は **オンデマンド制御サーバ**(コスト保護: 議論が走るのは start した時だけ、同時 1 本)。
+**公開ドメインでは `DEBATE_TOKEN`(secret)を必ず設定**し、`/start` を認証する(未設定だと誰でも
+課金を起こせる)。
+
+```bash
+# 既定テーマで開始 (DEBATE_TOKEN で認証)
+curl -X POST "https://<worker-domain>/start" -H "X-Debate-Token: $DEBATE_TOKEN"
+# テーマ上書き
+curl -X POST "https://<worker-domain>/start?theme=原発は脱炭素の解か" -H "X-Debate-Token: $DEBATE_TOKEN"
+# → {"room": "https://...daily.co/xxxx"} が返る。この URL を聴衆が開く。
+```
+
+`LIVE_MAX_S`(既定 300s)で各議論は自動終了する。`RUN_ONCE=1` を設定すると起動時に 1 議論だけ回して
+exit(Railway cron で定期配信する用途)。
+
+## コスト / 安全
+
+- 議論中のみ LLM(Anthropic)・STT(Deepgram, 時間課金)・Daily(参加分)・Railway CPU が課金。
+  **`LIVE_MAX_S` が各セッションを打ち切る**ので暴走しない。デモ後は worker をスリープ/停止する。
+- ロールバック: `TTS_ENGINE=elevenlabs` に変えて再デプロイ → 全 ElevenLabs(エンジン不要)。
+- **モデル(コハク/まお)の商用ライセンスは公開/商用前に要確認**(設計 §15・ADR-0004 の open)。内部デモは可。
+
+## ローカルでの動作確認 (Railway 前)
+
+```bash
+# 1) AivisSpeech Engine を起動 (既存のローカル :10101 でよい)
+# 2) worker イメージをビルドして単体起動
+docker build -f apps/voice-agent/deploy/Dockerfile -t ai-conversation-debate .
+docker run --rm --network host \
+  --env-file apps/voice-agent/deploy/debate.env \
+  -e AIVIS_URL=http://127.0.0.1:10101 \
+  -e ANTHROPIC_API_KEY=... -e DEEPGRAM_API_KEY=... -e DAILY_API_KEY=... -e ELEVENLABS_API_KEY=... \
+  -p 8080:8080 ai-conversation-debate
+curl -X POST localhost:8080/start
+```
