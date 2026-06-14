@@ -33,11 +33,14 @@ railway add --service aivis-engine
 railway variables --service aivis-engine \
   --set "RAILWAY_DOCKERFILE_PATH=apps/voice-agent/deploy/Dockerfile.engine"
 railway up --service aivis-engine        # リポジトリルートから
-# モデルキャッシュを永続化 (初回 DL 数分を本番起動から外す)。パスは起動ログで確認して設定。
-railway volume add --service aivis-engine --mount-path /home/user/.local/share/AivisSpeech-Engine
 ```
 
+`Dockerfile.engine` は **まお(a59cb814)とコハク(22e8ed77)の AIVMX をビルド時に焼き込む**ので、
+起動時の AivisHub ダウンロードもモデル volume も不要(cold-start が確定的に短い)。モデルを
+増やすときは UUID を足す。モデル data dir は `…/AivisSpeech-Engine-Dev/Models`。
+
 > エンジンは private network 限定で公開しない(設計 §12)。ドメインを付けず `*.railway.internal` でのみ到達させる。
+> bind は `--host ::`(IPv6)。Railway の private network は IPv6 のため `0.0.0.0` だと worker から到達できない。
 
 ## サービス 2: 議論 worker (このディレクトリ)
 
