@@ -31,7 +31,8 @@ ElevenLabs 経路の本番「あい」(人↔AI) は引き続き Pipecat Cloud �
 ## 決定
 
 - **AivisSpeech 経路（LIVE デュオ含む）は、Pipecat worker と AivisSpeech Engine を同一 Railway プロジェクト・同一リージョンに同居させてホストする。**
-  - **実装は同一プロジェクトの 2 サービス**（engine = 公式イメージ `ghcr.io/aivis-project/aivisspeech-engine:cpu-latest` を無改造 + モデル volume / worker = 本リポの custom イメージ）。worker は **private network `aivis-engine.railway.internal:10101`** で VOICEVOX 互換 API を叩く（リージョン内 ~ms ≒ WAN ゼロ）。
+  - **実装は同一プロジェクトの 2 サービス**（engine = 公式イメージ `ghcr.io/aivis-project/aivisspeech-engine:cpu-latest` + **bind を IPv6 `::` に変える 2 行の子 Dockerfile**（`Dockerfile.engine`）/ worker = 本リポの custom イメージ）。worker は **private network `aivis-engine.railway.internal:10101`** で VOICEVOX 互換 API を叩く（リージョン内 ~ms ≒ WAN ゼロ）。
+  - **bind override が必要な理由**: 公式 CMD は `--host 0.0.0.0`（IPv4 のみ）だが、Railway の private network は **IPv6（`*.railway.internal`）** のため `::` で listen させないと到達できない。entrypoint（モデル準備）は継承する。
   - **単一コンテナ多重プロセス（engine+worker を 1 イメージ）は採らない**。supervisord/起動順/相互死活の脆さ（レッドチーム指摘 #2/#5）と、エンジン公式イメージを無改造で使える利点から 2 サービスを選ぶ。`localhost` → `*.railway.internal` のレイテンシ差は無視できる。
   - **メディアは引き続き Daily**（worker は outbound で Daily ルームに参加、聴衆は listen で join）。Railway の UDP ingress 弱点は **worker が outbound 参加なので無関係**（ADR-0003 と整合）。
   - **`aiconv`（L0 正規化 / VoicevoxClient）をイメージに同梱**する（現状 Dockerfile では未同梱 → 同梱が必須）。

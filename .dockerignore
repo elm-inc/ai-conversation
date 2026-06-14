@@ -1,0 +1,11 @@
+# Railway / docker build context を絞る (worker イメージの context = リポジトリルート)。
+.git
+.venv
+**/.venv
+**/__pycache__
+**/*.pyc
+*.wav
+*.pcm
+*.log
+node_modules
+apps/web

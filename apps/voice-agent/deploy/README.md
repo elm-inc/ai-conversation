@@ -23,17 +23,21 @@
 - secret: `ANTHROPIC_API_KEY` `DEEPGRAM_API_KEY` `DAILY_API_KEY` `ELEVENLABS_API_KEY`(フォールバック)
 - **プランは RAM ≥4GB / ≥2 vCPU 推奨**(engine 1.5GB + モデル + 2 体ぶん STT/LLM/TTS、レッドチーム指摘)。Railway は GPU 無し → CPU TTFA 285–545ms(聴く用途では許容)。
 
-## サービス 1: AivisSpeech Engine (公式イメージ・無改造)
+## サービス 1: AivisSpeech Engine (公式イメージ + bind override)
+
+公式イメージの CMD は `--host 0.0.0.0`(IPv4 のみ)で **Railway の private network(IPv6)から到達できない**。
+そのため `Dockerfile.engine`(`FROM 公式イメージ` + `CMD … --host ::` の 2 行)でビルドして使う。
 
 ```bash
-railway add --service aivis-engine --image ghcr.io/aivis-project/aivisspeech-engine:cpu-latest
-# モデルキャッシュを永続化 (初回 DL 数分を本番起動から外す)
+railway add --service aivis-engine
+railway variables --service aivis-engine \
+  --set "RAILWAY_DOCKERFILE_PATH=apps/voice-agent/deploy/Dockerfile.engine"
+railway up --service aivis-engine        # リポジトリルートから
+# モデルキャッシュを永続化 (初回 DL 数分を本番起動から外す)。パスは起動ログで確認して設定。
 railway volume add --service aivis-engine --mount-path /home/user/.local/share/AivisSpeech-Engine
-# 0.0.0.0:10101 で listen (コンテナ外=同プロジェクトからのみ到達。外部公開しない)
-railway variables --service aivis-engine --set "PORT=10101"
 ```
 
-> エンジンは private network 限定で公開しない(設計 §12)。`*.railway.internal` でのみ到達させる。
+> エンジンは private network 限定で公開しない(設計 §12)。ドメインを付けず `*.railway.internal` でのみ到達させる。
 
 ## サービス 2: 議論 worker (このディレクトリ)
 
