@@ -95,3 +95,31 @@ docker run --rm --network host \
   -p 8080:8080 ai-conversation-debate
 curl -X POST localhost:8080/start
 ```
+
+## GPU で低レイテンシ化 (engine を Runpod に移設 — 可逆)
+
+Railway は CPU のみで、AivisSpeech は発話全体を合成してから返すため長文ほど遅い(実測 TTFA 2–5s)。
+**engine だけを GPU ホスト(Runpod)に出す**と TTFA ~100–200ms になる(ADR-0004 の移設パス)。
+worker は Railway のまま、`AIVIS_URL` を Runpod の公開 URL へ向け替えるだけ(戻すのも env だけ=可逆)。
+
+**好都合**: AivisHub の既定モデル集合が **まお+コハク** なので、公式 GPU イメージを起動するだけで両話者が揃う(カスタムイメージ不要)。
+
+1. Runpod でアカウント作成 → **Deploy a Pod**:
+   - GPU: **RTX A4000 / 3090**($0.17–0.22/hr。小モデルなので十分)
+   - Container Image: `ghcr.io/aivis-project/aivisspeech-engine:nvidia-latest`
+   - **Expose HTTP Ports: `10101`**
+   - (任意) Volume を `/home/user/.local/share/AivisSpeech-Engine-Dev` にマウント(モデル永続化=再起動の DL を回避)
+2. 起動後、初回はモデル DL で数分。公開 URL `https://<pod-id>-10101.proxy.runpod.net` が割り当てられる。
+   - 疎通確認: `curl https://<pod-id>-10101.proxy.runpod.net/version` → `"latest"`
+3. Railway worker を向け替え:
+   ```bash
+   railway variables --service debate-worker \
+     --set "AIVIS_URL=https://<pod-id>-10101.proxy.runpod.net"
+   ```
+   worker が再起動 → 以降は GPU engine で合成。`TTS_ENGINE=aivis` のまま。
+
+**注意:**
+- Runpod proxy URL は**公開・無認証**(推測困難だが)。デモ用途向き。**使わない時は pod を停止**して課金(従量)と露出を止める。
+- Runpod proxy は 100s timeout(GPU 合成は十分速いので問題なし)。
+- 戻すとき: `AIVIS_URL=http://aivis-engine.railway.internal:10101` に戻すだけ。
+- さらに詰めるなら worker も Runpod に同居(案 B、WAN ゼロ・engine private)。
