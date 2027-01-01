@@ -1,0 +1,17 @@
+# AivisSpeech Engine (公式イメージ) — Railway private network 用に bind を IPv6 :: へ変えるだけ。
+# 公式 CMD は `--host 0.0.0.0` (IPv4 のみ) で、Railway の private network (IPv6, *.railway.internal)
+# からは到達できない。entrypoint (/entrypoint.sh: モデルディレクトリ準備等) はそのまま継承する。
+# `::` は Linux 既定 (IPV6_V6ONLY=0) でデュアルスタック (IPv4 も受ける)。port は既定 10101。
+FROM ghcr.io/aivis-project/aivisspeech-engine:cpu-latest
+# 話者モデルを焼き込む: まお(a59cb814=技術者澪) と コハク(22e8ed77=倫理灯/既定)。
+# 起動時の AivisHub DL とモデル volume を不要にし、cold-start を確定的に短縮する。
+# .aivmx を Models/ に置けば「インストール済み」と同義 (engine の install 先と同じ)。
+RUN set -eux; \
+    MODELS_DIR=/home/user/.local/share/AivisSpeech-Engine-Dev/Models; \
+    mkdir -p "$MODELS_DIR"; \
+    for u in a59cb814-0083-4369-8542-f51a29e72af7 22e8ed77-94fe-4ef2-871f-a86f94e9a579; do \
+      curl -fSL "https://api.aivis-project.com/v1/aivm-models/$u/download?model_type=AIVMX" \
+        -o "$MODELS_DIR/$u.aivmx"; \
+    done; \
+    chown -R user:user /home/user/.local
+CMD ["gosu", "user", "/opt/python/bin/poetry", "run", "python", "./run.py", "--host", "::"]
